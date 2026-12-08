@@ -1,79 +1,104 @@
-const CACHE_NAME = 'chantier-planner-paysager-v4';
 
-// Fichiers essentiels mis en cache dès l'installation
+const CACHE_NAME = 'chantier-planner-paysager-v5';
+
 const CORE_ASSETS = [
   './',
   './index.html',
-  './manifest.json',
-  'https://cdn.tailwindcss.com'
+  './manifest.json'
 ];
 
-// 1. Installation : mise en cache des ressources critiques
+// INSTALLATION
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return Promise.allSettled(
-        CORE_ASSETS.map((url) => cache.add(url))
-      );
+    caches.open(CACHE_NAME).then(async (cache) => {
+      for (const asset of CORE_ASSETS) {
+        try {
+          await cache.add(asset);
+        } catch (error) {
+          console.warn('Fichier non mis en cache :', asset, error);
+        }
+      }
     })
   );
+
+  // Active immédiatement la nouvelle version
   self.skipWaiting();
 });
 
-// 2. Activation : suppression des anciennes versions du cache
+// ACTIVATION
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((cacheNames) => {
-      return Promise.all(
-        cacheNames.map((cache) => {
-          if (cache !== CACHE_NAME) {
-            return caches.delete(cache);
-          }
-        })
+    caches.keys().then(async (cacheNames) => {
+      await Promise.all(
+        cacheNames
+          .filter((name) => name !== CACHE_NAME)
+          .map((name) => caches.delete(name))
       );
+
+      // Prend immédiatement le contrôle des pages ouvertes
+      await self.clients.claim();
     })
   );
-  self.clients.claim();
 });
 
-// 3. Interception des requêtes (Mode Hors-Ligne + Mises à jour)
+// GESTION DES REQUÊTES
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET' || !event.request.url.startsWith('http')) {
+  const request = event.request;
+
+  // Ne gère que les requêtes GET
+  if (request.method !== 'GET') return;
+
+  const url = new URL(request.url);
+
+  // Laisse les sites externes gérer leurs propres ressources
+  if (url.origin !== self.location.origin) return;
+
+  // PRIORITÉ AU RÉSEAU POUR LES PAGES HTML
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response.ok) {
+            const copie = response.clone();
+
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(request, copie);
+            });
+          }
+
+          return response;
+        })
+        .catch(async () => {
+          return (
+            await caches.match(request) ||
+            await caches.match('./index.html') ||
+            Response.error()
+          );
+        })
+    );
+
     return;
   }
 
-  const isHTMLRequest = event.request.headers.get('accept')?.includes('text/html');
+  // PRIORITÉ AU RÉSEAU POUR LES AUTRES FICHIERS
+  event.respondWith(
+    fetch(request)
+      .then((response) => {
+        if (response.ok) {
+          const copie = response.clone();
 
-  if (isHTMLRequest) {
-    // Stratégie Network-First pour index.html : récupère la dernière version si réseau dispo, sinon charge le cache
-    event.respondWith(
-      fetch(event.request)
-        .then((networkResponse) => {
-          const responseClone = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, responseClone);
+            cache.put(request, copie);
           });
-          return networkResponse;
-        })
-        .catch(() => caches.match(event.request) || caches.match('./index.html'))
-    );
-  } else {
-    // Stratégie Cache-First pour Tailwind CDN, icônes et polices
-    event.respondWith(
-      caches.match(event.request).then((cachedResponse) => {
-        if (cachedResponse) {
-          return cachedResponse;
         }
-        return fetch(event.request).then((networkResponse) => {
-          if (networkResponse && (networkResponse.status === 200 || networkResponse.type === 'opaque')) {
-            const responseClone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, responseClone);
-            });
-          }
-          return networkResponse;
-        });
+
+        return response;
       })
-    );
-  }
+      .catch(async () => {
+        return (
+          await caches.match(request) ||
+          Response.error()
+        );
+      })
+  );
 });
