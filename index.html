@@ -7,7 +7,14 @@
   <meta name="theme-color" content="#15803d" />
   <link rel="manifest" href="./manifest.json" />
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
+    body:not(.authenticated) > header,
+    body:not(.authenticated) > main { display: none !important; }
+    #auth-screen { display: none; }
+    body:not(.authenticated) #auth-screen { display: flex; }
+    .toast-item { animation: toast-in .2s ease-out; }
+    @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     @media print {
       .no-print { display: none !important; }
       body { background: white !important; }
@@ -16,6 +23,29 @@
   </style>
 </head>
 <body class="bg-stone-100 text-stone-800 font-sans min-h-screen flex flex-col">
+  <!-- Connexion Supabase -->
+  <section id="auth-screen" class="min-h-screen w-full items-center justify-center p-4">
+    <div class="w-full max-w-md bg-white rounded-2xl shadow-lg border border-stone-200 p-6">
+      <div class="text-center mb-6">
+        <div class="text-4xl mb-2">🌿</div>
+        <h1 class="text-xl font-bold text-green-800">Chantier Planner Paysager</h1>
+        <p class="text-sm text-stone-500 mt-1">Connectez-vous pour synchroniser vos données</p>
+      </div>
+      <form id="auth-form" class="space-y-3">
+        <label class="block text-sm font-medium">Adresse e-mail
+          <input id="auth-email" type="email" required autocomplete="email" class="mt-1 w-full border border-stone-300 rounded-lg px-3 py-2" placeholder="vous@exemple.fr">
+        </label>
+        <label class="block text-sm font-medium">Mot de passe
+          <input id="auth-password" type="password" required minlength="6" autocomplete="current-password" class="mt-1 w-full border border-stone-300 rounded-lg px-3 py-2" placeholder="6 caractères minimum">
+        </label>
+        <button id="auth-submit" type="submit" class="w-full bg-green-700 hover:bg-green-800 text-white font-semibold px-4 py-2.5 rounded-lg">Se connecter</button>
+      </form>
+      <button id="auth-signup" type="button" class="w-full mt-3 border border-green-700 text-green-800 hover:bg-green-50 px-4 py-2 rounded-lg text-sm">Créer un compte</button>
+      <p id="auth-message" role="status" class="text-sm mt-4 text-center text-stone-600"></p>
+      <p class="text-xs text-stone-400 mt-4 text-center">Vos données sont privées et associées à votre compte.</p>
+    </div>
+  </section>
+  <div id="toast-container" class="fixed top-4 right-4 z-[100] space-y-2 w-[min(92vw,360px)] pointer-events-none" aria-live="polite"></div>
 
   <!-- Barre de navigation -->
   <header class="bg-green-800 text-white shadow-md no-print">
@@ -26,6 +56,10 @@
           <h1 class="font-bold text-lg leading-tight">Chantier Planner Paysager</h1>
           <p class="text-xs text-green-200">Organisation, Chiffrage &amp; Devis</p>
         </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <span id="account-email" class="text-xs text-green-100"></span>
+        <button onclick="logoutUser()" class="text-xs border border-green-300 hover:bg-green-700 px-2.5 py-1.5 rounded-lg">Déconnexion</button>
       </div>
       <nav class="flex flex-wrap gap-2 text-sm">
         <button onclick="switchTab('dashboard')" id="nav-dashboard" class="tab-btn bg-green-950 px-3 py-1.5 rounded-lg font-medium">Tableau de bord</button>
@@ -251,6 +285,80 @@
   </main>
 
   <script>
+    // --- CONNEXION SUPABASE ---
+    const SUPABASE_URL = "https://auxxvqsmovziyopqezgs.supabase.co";
+    const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_2CkEokMgftgiDaBZrGHn4g_NqGlGNjN";
+    const sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+    let currentUser = null;
+    let syncQueue = Promise.resolve();
+    let cloudModelsLoaded = false;
+
+    function notify(message, type = "success", duration = 3500) {
+      const container = document.getElementById("toast-container");
+      const item = document.createElement("div");
+      const styles = {
+        success: "bg-green-800 text-white",
+        error: "bg-red-700 text-white",
+        info: "bg-stone-800 text-white",
+        warning: "bg-amber-500 text-white"
+      };
+      item.className = `toast-item pointer-events-auto shadow-lg rounded-lg px-4 py-3 text-sm ${styles[type] || styles.info}`;
+      item.textContent = message;
+      container.appendChild(item);
+      window.setTimeout(() => item.remove(), duration);
+    }
+
+    function setAuthMessage(message, isError = false) {
+      const el = document.getElementById("auth-message");
+      el.textContent = message;
+      el.className = `text-sm mt-4 text-center ${isError ? "text-red-600" : "text-stone-600"}`;
+    }
+
+    async function signInOrSignUp(createAccount = false) {
+      const email = document.getElementById("auth-email").value.trim();
+      const password = document.getElementById("auth-password").value;
+      if (!email || !password) return setAuthMessage("Saisissez votre e-mail et votre mot de passe.", true);
+      const button = document.getElementById("auth-submit");
+      button.disabled = true;
+      button.textContent = createAccount ? "Création..." : "Connexion...";
+      try {
+        const result = createAccount
+          ? await sbClient.auth.signUp({ email, password })
+          : await sbClient.auth.signInWithPassword({ email, password });
+        if (result.error) throw result.error;
+        if (createAccount && !result.data.session) {
+          setAuthMessage("Compte créé. Vérifiez votre boîte e-mail pour confirmer l'inscription.");
+          notify("E-mail de confirmation envoyé.", "info");
+        } else if (result.data.session) {
+          setAuthMessage("Connexion réussie.");
+        }
+      } catch (error) {
+        setAuthMessage(error.message || "Impossible de se connecter.", true);
+        notify(error.message || "Erreur de connexion Supabase.", "error", 6000);
+      } finally {
+        button.disabled = false;
+        button.textContent = "Se connecter";
+      }
+    }
+
+    async function logoutUser() {
+      const { error } = await sbClient.auth.signOut();
+      if (error) {
+        notify("Erreur lors de la déconnexion : " + error.message, "error");
+        return;
+      }
+      currentUser = null;
+      document.body.classList.remove("authenticated");
+      document.getElementById("auth-screen").style.display = "flex";
+      notify("Déconnexion effectuée.", "info");
+    }
+
+    document.getElementById("auth-form").addEventListener("submit", e => {
+      e.preventDefault();
+      signInOrSignUp(false);
+    });
+    document.getElementById("auth-signup").addEventListener("click", () => signInOrSignUp(true));
+
     // --- BASE COMPLÈTE DES CHANTIERS TYPES DU PAYSAGISTE ---
     const CHANTIERS_TYPES = [
       // 1. CRÉATION & ENGAZONNEMENT
@@ -495,7 +603,131 @@
       localStorage.setItem('cpp_catalogue', JSON.stringify(state.catalogue));
       localStorage.setItem('cpp_devis', JSON.stringify(state.devisSaved));
       renderAll();
+      if (currentUser) {
+        notify("Modifications enregistrées sur cet appareil. Synchronisation en cours…", "info", 2200);
+        syncQueue = syncQueue.then(() => syncStateToCloud()).catch(error => {
+          console.error("Synchronisation Supabase :", error);
+          notify("Sauvegarde en ligne impossible : " + (error.message || "erreur inconnue"), "error", 6500);
+        });
+      } else {
+        notify("Modifications enregistrées sur cet appareil.", "success");
+      }
     }
+
+    function localHasData() {
+      return state.chantiers.length > 0 ||
+        state.devisSaved.length > 0 ||
+        state.catalogue.length !== DEFAULT_CATALOGUE.length ||
+        localStorage.getItem("cpp_chantiers") !== null ||
+        localStorage.getItem("cpp_devis") !== null;
+    }
+
+    async function replaceCloudTable(tableName, rows) {
+      const del = await sbClient.from(tableName).delete().eq("user_id", currentUser.id);
+      if (del.error) throw del.error;
+      if (rows.length) {
+        const payload = rows.map(item => ({ id: Number(item.id), user_id: currentUser.id, data: item }));
+        const ins = await sbClient.from(tableName).insert(payload);
+        if (ins.error) throw ins.error;
+      }
+    }
+
+    async function syncStateToCloud() {
+      if (!currentUser) return;
+      await replaceCloudTable("app_chantiers", state.chantiers);
+      await replaceCloudTable("app_catalogue", state.catalogue);
+      await replaceCloudTable("app_devis", state.devisSaved);
+      notify("Synchronisation Supabase terminée.", "success");
+    }
+
+    async function readCloudTable(tableName) {
+      const { data, error } = await sbClient.from(tableName).select("data").eq("user_id", currentUser.id);
+      if (error) throw error;
+      return (data || []).map(row => row.data).filter(Boolean);
+    }
+
+    async function loadCloudModels() {
+      if (cloudModelsLoaded) return;
+      const { data, error } = await sbClient.from("modeles_chantiers").select("id,categorie,nom,taches").order("categorie").order("nom");
+      if (error) throw error;
+      const imported = (data || []).map(model => ({
+        id: "supabase-" + model.id,
+        categorie: model.categorie || "Modèles Supabase",
+        titre: model.nom,
+        description: (model.taches || []).map(task => task.nom).join(" • "),
+        tva: "20",
+        fromSupabase: true,
+        postes: (model.taches || []).map(task => ({
+          nom: task.nom || "Prestation",
+          unite: task.unite || "u",
+          qte: Number(task.quantite_defaut) || 1,
+          prix: Number(task.prix_moyen_ttc) || 0,
+          prixTTC: Number(task.prix_moyen_ttc) || 0,
+          materiel: task.materiel || "",
+          apres: task.apres || []
+        }))
+      }));
+      const existing = new Set(CHANTIERS_TYPES.map(model => model.id));
+      imported.forEach(model => { if (!existing.has(model.id)) CHANTIERS_TYPES.push(model); });
+      cloudModelsLoaded = true;
+      initChantiersTypesSelect();
+      notify(`${imported.length} modèles de chantiers chargés depuis Supabase.`, "success");
+    }
+
+    async function initializeUserSession(session) {
+      currentUser = session?.user || null;
+      if (!currentUser) {
+        document.body.classList.remove("authenticated");
+        return;
+      }
+      document.body.classList.add("authenticated");
+      document.getElementById("account-email").textContent = currentUser.email || "";
+      notify("Connexion réussie. Chargement de vos données…", "info");
+      try {
+        const [chantiers, catalogue, devis] = await Promise.all([
+          readCloudTable("app_chantiers"),
+          readCloudTable("app_catalogue"),
+          readCloudTable("app_devis")
+        ]);
+        const cloudEmpty = !chantiers.length && !catalogue.length && !devis.length;
+        if (cloudEmpty && localHasData()) {
+          if (confirm("Votre espace Supabase est vide. Voulez-vous importer les données déjà présentes sur cet appareil dans votre compte ?")) {
+            await syncStateToCloud();
+            notify("Anciennes données importées dans Supabase.", "success");
+          } else {
+            state.chantiers = [];
+            state.catalogue = JSON.parse(JSON.stringify(DEFAULT_CATALOGUE));
+            state.devisSaved = [];
+            saveLocalOnly();
+          }
+        } else {
+          state.chantiers = chantiers;
+          state.catalogue = catalogue.length ? catalogue : JSON.parse(JSON.stringify(DEFAULT_CATALOGUE));
+          state.devisSaved = devis;
+          saveLocalOnly();
+        }
+        await loadCloudModels();
+        renderAll();
+        notify("Données chargées et synchronisées.", "success");
+      } catch (error) {
+        console.error("Chargement Supabase :", error);
+        notify("Erreur de chargement Supabase : " + (error.message || "vérifiez les droits RLS et les tables"), "error", 7000);
+      }
+    }
+
+    function saveLocalOnly() {
+      localStorage.setItem("cpp_chantiers", JSON.stringify(state.chantiers));
+      localStorage.setItem("cpp_catalogue", JSON.stringify(state.catalogue));
+      localStorage.setItem("cpp_devis", JSON.stringify(state.devisSaved));
+    }
+
+    sbClient.auth.getSession().then(({ data, error }) => {
+      if (error) notify("Erreur de vérification de session : " + error.message, "error");
+      initializeUserSession(data?.session || null);
+    });
+    sbClient.auth.onAuthStateChange((_event, session) => {
+      if (session?.user?.id !== currentUser?.id) initializeUserSession(session);
+    });
 
     // --- INITIALISATION DU SÉLECTEUR DE CHANTIERS TYPES ---
     function initChantiersTypesSelect() {
@@ -543,10 +775,17 @@
       }
 
       const clonedPostes = JSON.parse(JSON.stringify(template.postes));
+      const selectedVat = parseFloat(document.getElementById('dv-tva').value) || 0;
+      clonedPostes.forEach(poste => {
+        if (typeof poste.prixTTC === "number") {
+          poste.prix = selectedVat > 0 ? poste.prixTTC / (1 + selectedVat / 100) : poste.prixTTC;
+          delete poste.prixTTC;
+        }
+      });
 
       if (mode === 'replace') {
         document.getElementById('dv-objet').value = template.titre;
-        document.getElementById('dv-tva').value = template.tva;
+        if (!template.fromSupabase) document.getElementById('dv-tva').value = template.tva;
         state.currentLines = clonedPostes;
       } else {
         // Mode 'append' : ajoute les postes à la suite du devis existant
@@ -585,16 +824,19 @@
       });
       e.target.reset();
       saveState();
+      notify("Chantier ajouté.", "success");
     }
 
     function updateChantierStatut(id, newStatut) {
       const ch = state.chantiers.find(c => c.id === id);
-      if (ch) { ch.statut = newStatut; saveState(); }
+      if (ch) { ch.statut = newStatut; saveState(); notify("Statut du chantier mis à jour.", "success"); }
     }
 
     function deleteChantier(id) {
+      if (!confirm("Supprimer définitivement ce chantier ?")) return;
       state.chantiers = state.chantiers.filter(c => c.id !== id);
       saveState();
+      notify("Chantier supprimé.", "warning");
     }
 
     function chiffrerDepuisChantier(id) {
@@ -714,6 +956,7 @@
         lines: JSON.parse(JSON.stringify(state.currentLines))
       });
       saveState();
+      notify("Devis sauvegardé.", "success");
     }
 
     function loadDevis(id) {
@@ -727,8 +970,10 @@
     }
 
     function deleteDevis(id) {
+      if (!confirm("Supprimer ce devis sauvegardé ?")) return;
       state.devisSaved = state.devisSaved.filter(d => d.id !== id);
       saveState();
+      notify("Devis supprimé.", "warning");
     }
 
     function resetDevis() {
@@ -751,16 +996,21 @@
       });
       e.target.reset();
       saveState();
+      notify("Prestation ajoutée au catalogue.", "success");
     }
 
     function deleteCatalogueItem(id) {
+      if (!confirm("Supprimer cette prestation du catalogue ?")) return;
       state.catalogue = state.catalogue.filter(i => i.id !== id);
       saveState();
+      notify("Prestation supprimée du catalogue.", "warning");
     }
 
     function resetCatalogueDefault() {
+      if (!confirm("Restaurer le catalogue par défaut ? Les tarifs personnalisés seront remplacés.")) return;
       state.catalogue = JSON.parse(JSON.stringify(DEFAULT_CATALOGUE));
       saveState();
+      notify("Catalogue par défaut restauré.", "success");
     }
 
     // --- RENDU GLOBAL ---
