@@ -1,5 +1,4 @@
-
-const CACHE_NAME = 'chantier-planner-paysager-v5';
+const CACHE_NAME = 'chantier-planner-paysager-v6';
 
 const CORE_ASSETS = [
   './',
@@ -13,7 +12,11 @@ self.addEventListener('install', (event) => {
     caches.open(CACHE_NAME).then(async (cache) => {
       for (const asset of CORE_ASSETS) {
         try {
-          await cache.add(asset);
+          const freshRequest = new Request(asset, { cache: 'no-store' });
+          const response = await fetch(freshRequest);
+          if (response.ok) {
+            await cache.put(asset, response);
+          }
         } catch (error) {
           console.warn('Fichier non mis en cache :', asset, error);
         }
@@ -50,22 +53,21 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Laisse les sites externes gérer leurs propres ressources
+  // Laisse Supabase, Tailwind CDN et les autres sites externes gérer leurs requêtes
   if (url.origin !== self.location.origin) return;
 
-  // PRIORITÉ AU RÉSEAU POUR LES PAGES HTML
+  // PRIORITÉ AU RÉSEAU POUR LES PAGES HTML (sans cache HTTP intermédiaire)
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(new Request(request, { cache: 'no-store' }))
         .then((response) => {
           if (response.ok) {
             const copie = response.clone();
-
             caches.open(CACHE_NAME).then((cache) => {
               cache.put(request, copie);
+              cache.put('./index.html', response.clone());
             });
           }
-
           return response;
         })
         .catch(async () => {
@@ -76,22 +78,19 @@ self.addEventListener('fetch', (event) => {
           );
         })
     );
-
     return;
   }
 
-  // PRIORITÉ AU RÉSEAU POUR LES AUTRES FICHIERS
+  // PRIORITÉ AU RÉSEAU POUR LES AUTRES FICHIERS LOCAUX
   event.respondWith(
     fetch(request)
       .then((response) => {
         if (response.ok) {
           const copie = response.clone();
-
           caches.open(CACHE_NAME).then((cache) => {
             cache.put(request, copie);
           });
         }
-
         return response;
       })
       .catch(async () => {
